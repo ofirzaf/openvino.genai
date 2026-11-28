@@ -114,6 +114,9 @@ ContinuousBatchingPipeline::DFlashDecodingImpl::DFlashDecodingImpl(
     if (needs_lm_head_graft) {
         utils::dflash::attach_target_lm_head_to_draft(main_model, draft_model, markov_head_reads_hidden_states);
     }
+    if (m_rt_info.markov_head_computation && !utils::dflash::is_markov_step(m_rt_info.markov_head_computation)) {
+        utils::dflash::match_candidate_scorer_to_draft_logits(m_rt_info.markov_head_computation, draft_model);
+    }
     OPENVINO_ASSERT(!markov_head_reads_hidden_states || model_has_output(draft_model, "last_hidden_state"),
                     "A DFlash draft with a gated Markov head must expose 'last_hidden_state'.");
 

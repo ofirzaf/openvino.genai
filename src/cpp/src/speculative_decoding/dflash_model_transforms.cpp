@@ -797,6 +797,28 @@ void validate_candidate_scorer(const std::shared_ptr<ov::Model>& candidate_score
                     "The candidate scorer K dimensions do not match its top_k metadata.");
 }
 
+void match_candidate_scorer_to_draft_logits(const std::shared_ptr<ov::Model>& candidate_scorer,
+                                            const std::shared_ptr<ov::Model>& draft_model) {
+    OPENVINO_ASSERT(candidate_scorer && draft_model, "DFlash: the candidate scorer and the draft model are required.");
+    const auto logits_width = draft_model->output("logits").get_partial_shape().rbegin();
+    OPENVINO_ASSERT(logits_width->is_static(), "DFlash: the draft logits must have a static width.");
+    const auto draft_logits =
+        ov::as_type_ptr<ov::op::v0::Parameter>(candidate_scorer->input("draft_logits").get_node_shared_ptr());
+    auto shape = draft_logits->get_partial_shape();
+    OPENVINO_ASSERT(shape[1].is_static() && logits_width->get_length() <= shape[1].get_length(),
+                    "DFlash: the draft logits have ",
+                    logits_width->get_length(),
+                    " columns, more than the ",
+                    shape[1],
+                    " tokens of the candidate scorer.");
+    if (shape[1] == *logits_width) {
+        return;
+    }
+    shape[1] = *logits_width;
+    draft_logits->set_partial_shape(shape);
+    candidate_scorer->validate_nodes_and_infer_types();
+}
+
 void attach_target_lm_head_to_draft(const std::shared_ptr<ov::Model>& main_model,
                                     const std::shared_ptr<ov::Model>& draft_model,
                                     bool keep_hidden_state) {

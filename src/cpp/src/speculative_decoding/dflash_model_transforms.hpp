@@ -140,6 +140,19 @@ void validate_markov_step(const std::shared_ptr<ov::Model>& markov_step, const D
 void validate_candidate_scorer(const std::shared_ptr<ov::Model>& candidate_scorer, const DFlashRTInfo& info);
 
 /**
+ * @brief Sets the width of the candidate scorer's draft_logits to the width of the draft's logits output.
+ *
+ * The scorer is exported with draft_logits as wide as the draft vocabulary, the rows of its codebooks. The draft's
+ * logits come from the target lm_head grafted onto it, which can have fewer rows: a checkpoint can pad its token
+ * table and drop the padded rows from its head. Candidates are the Top-K of these logits, so every candidate indexes
+ * a codebook row. Run after attach_target_lm_head_to_draft(), on a draft with a candidate scorer.
+ *
+ * @throws ov::Exception when the draft logits are wider than the draft vocabulary or have a dynamic width.
+ */
+void match_candidate_scorer_to_draft_logits(const std::shared_ptr<ov::Model>& candidate_scorer,
+                                            const std::shared_ptr<ov::Model>& draft_model);
+
+/**
  * @brief Parses target hidden-state RT info and resolves the requested locators.
  *
  * Returns std::nullopt when the metadata is absent.
