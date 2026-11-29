@@ -1242,6 +1242,17 @@ bool inkling2_requires_paged_attention(const std::filesystem::path& models_dir, 
     return vlm_config.model_type == VLMModelType::INKLING2_LOOP && device.find("GPU") != std::string::npos;
 }
 
+// A whole long prompt in one batch does not fit the GPU for Inkling 2: the activations and the bias table grow with
+// the batch (16k tokens need more than 30 GB). A cap of 8192 keeps 32k prompts within 27 GB at the same prefill speed.
+SchedulerConfig default_scheduler_config(const std::filesystem::path& models_dir) {
+    auto config = utils::get_latency_oriented_scheduler_config();
+    const auto vlm_config = utils::from_config_json_if_exists<VLMConfig>(models_dir, "config.json");
+    if (vlm_config.model_type == VLMModelType::INKLING2_LOOP) {
+        config.max_num_batched_tokens = 8192;
+    }
+    return config;
+}
+
 bool requires_sdpa(const std::filesystem::path& models_dir, const std::string& device) {
     // Force models to use SDPA backend by default until PA is supported. An explicit PA request still gets PA.
     // LFM3-Omni speech output is decoded in the stateful language model loop, which only SDPA provides.
@@ -1273,12 +1284,12 @@ VLMPipeline::VLMPipeline(
 
         // If CB is invoked explicitly, create CB adapter as is and re-throw in case if internal issues
         if (utils::explicitly_requires_paged_attention(user_properties)) {
-            auto [plugin_properties, scheduler_config] = utils::extract_scheduler_config(properties, utils::get_latency_oriented_scheduler_config());
+            auto [plugin_properties, scheduler_config] = utils::extract_scheduler_config(properties, default_scheduler_config(models_dir));
             m_pimpl = std::make_shared<VLMContinuousBatchingAdapter>(language_model, models_dir, scheduler_config, device, plugin_properties);
         } else if (attention_backend == PA_BACKEND && !requires_sdpa(models_dir, device)) {
             // try to call CB adapter one more time, but with safe guard to silent exception
             try {
-                auto [plugin_properties, scheduler_config] = utils::extract_scheduler_config(properties, utils::get_latency_oriented_scheduler_config());
+                auto [plugin_properties, scheduler_config] = utils::extract_scheduler_config(properties, default_scheduler_config(models_dir));
                 // we need use CB only for x86 and arm64, as for other architectures like risc-v we can create Paged Attention based model
                 // but cannot perform its inference later
     #if defined(OPENVINO_ARCH_X86_64) || defined(OPENVINO_ARCH_ARM64)
@@ -1328,12 +1339,12 @@ VLMPipeline::VLMPipeline(
 
         // If CB is invoked explicitly, create CB adapter as is and re-throw in case if internal issues
         if (utils::explicitly_requires_paged_attention(user_properties)) {
-            auto [plugin_properties, scheduler_config] = utils::extract_scheduler_config(properties, utils::get_latency_oriented_scheduler_config());
+            auto [plugin_properties, scheduler_config] = utils::extract_scheduler_config(properties, default_scheduler_config(config_dir_path));
             m_pimpl = std::make_shared<VLMContinuousBatchingAdapter>(language_model, models_map, tokenizer, config_dir_path, scheduler_config, device, plugin_properties, generation_config);
         } else if (attention_backend == PA_BACKEND && !requires_sdpa(config_dir_path, device)) {
             // try to call CB adapter one more time, but with safe guard to silent exception
             try {
-                auto [plugin_properties, scheduler_config] = utils::extract_scheduler_config(properties, utils::get_latency_oriented_scheduler_config());
+                auto [plugin_properties, scheduler_config] = utils::extract_scheduler_config(properties, default_scheduler_config(config_dir_path));
                 // we need use CB only for x86 and arm64, as for other architectures like risc-v we can create Paged Attention based model
                 // but cannot perform its inference later
     #if defined(OPENVINO_ARCH_X86_64) || defined(OPENVINO_ARCH_ARM64)
