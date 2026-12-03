@@ -230,7 +230,8 @@ namespace {
 
 constexpr size_t DFLASH_HIDDEN_SIZE = 2;
 
-std::shared_ptr<ov::Model> create_dummy_dflash_draft_model() {
+// Without the DFlash inputs (token_type_ids, sampled_tokens_indices) it is an Eagle3 or MTP draft.
+std::shared_ptr<ov::Model> create_dummy_dflash_draft_model(bool dflash = true) {
     ov::ParameterVector params;
     auto add_input = [&](const std::string& name, const ov::element::Type& type, const ov::PartialShape& pshape) {
         auto p = std::make_shared<ov::op::v0::Parameter>(type, pshape);
@@ -244,9 +245,11 @@ std::shared_ptr<ov::Model> create_dummy_dflash_draft_model() {
     add_input("block_indices", ov::element::i32, ov::PartialShape::dynamic(1));
     add_input("block_indices_begins", ov::element::i32, ov::PartialShape::dynamic(1));
     add_input("max_context_len", ov::element::i32, ov::PartialShape{});
-    add_input("token_type_ids", ov::element::i64, ov::PartialShape{-1, 1});
     add_input("hidden_states", ov::element::f32, ov::PartialShape{-1, 1, static_cast<int64_t>(DFLASH_HIDDEN_SIZE)});
-    add_input("sampled_tokens_indices", ov::element::i64, ov::PartialShape{-1});
+    if (dflash) {
+        add_input("token_type_ids", ov::element::i64, ov::PartialShape{-1, 1});
+        add_input("sampled_tokens_indices", ov::element::i64, ov::PartialShape{-1});
+    }
 
     auto logits = ov::op::v0::Constant::create(ov::element::f32, {1, 1, 8}, {0.0f});
     logits->output(0).get_tensor().set_names({"logits"});
@@ -268,9 +271,9 @@ SequenceGroup::Ptr make_dflash_window_group(const std::vector<int64_t>& prompt_t
     return group;
 }
 
-ov::Tensor make_dflash_hidden_rows(size_t rows) {
+ov::Tensor make_dflash_hidden_rows(size_t rows, float first_value = 1.0f) {
     ov::Tensor hidden(ov::element::f32, {rows, 1, DFLASH_HIDDEN_SIZE});
-    std::iota(hidden.data<float>(), hidden.data<float>() + hidden.get_size(), 1.0f);
+    std::iota(hidden.data<float>(), hidden.data<float>() + hidden.get_size(), first_value);
     return hidden;
 }
 
@@ -454,4 +457,82 @@ TEST(TestModelRunnerHiddenStateExport, unscheduled_sequence_keeps_its_rows) {
     EXPECT_EQ(first_sequence->get_hidden_state_first_position(), 0);
     EXPECT_EQ(tensor_values<float>(second_sequence->get_hidden_state()), (std::vector<float>{9}));
     EXPECT_EQ(second_sequence->get_hidden_state_first_position(), 3);
+}
+
+namespace {
+
+SequenceGroup::Ptr make_scheduled_group(uint64_t request_id, const std::vector<int64_t>& prompt_tokens) {
+    auto group = std::make_shared<SequenceGroup>(
+        request_id,
+        ov::Tensor(ov::element::i64, {prompt_tokens.size()}, const_cast<int64_t*>(prompt_tokens.data())),
+        utils::get_greedy_config());
+    group->schedule_tokens(prompt_tokens.size());
+    return group;
+}
+
+}  // namespace
+
+// The runner keeps one hidden_states tensor for all its steps, so each step must write all of its rows.
+TEST(TestModelRunnerHiddenStateImport, hidden_states_hold_the_stored_rows_of_their_step) {
+    ov::Core core;
+    ov::InferRequest request =
+        core.compile_model(create_dummy_dflash_draft_model(/*dflash=*/false), "CPU").create_infer_request();
+    ModelRunner runner(request, /*block_size=*/4, /*num_decoder_layers=*/1);
+    runner.enable_hidden_state_import(true);
+
+    // a prefill of 6 rows, a smaller batch of two requests, then a larger step than any before
+    const ContinuousBatchingScheduler::Output::LinearAttentionPagingData no_linear_attention;
+    uint64_t request_id = 0;
+    for (const std::vector<size_t>& rows_per_request : {std::vector<size_t>{6}, {2, 3}, {8}}) {
+        std::vector<std::vector<int64_t>> prompts;
+        std::vector<SequenceGroup::Ptr> groups;
+        std::vector<std::pair<uint64_t, ContinuousBatchingScheduler::Output::LinearAttentionPagingData>> sequences;
+        std::vector<float> expected;
+        size_t num_rows = 0;
+        for (size_t rows : rows_per_request) {
+            const ov::Tensor hidden_rows = make_dflash_hidden_rows(rows, 100.0f * (request_id + 1));
+            prompts.emplace_back(rows, 0);
+            groups.push_back(make_scheduled_group(request_id, prompts.back()));
+            sequences.push_back({groups.back()->get_running_sequences()[0]->get_id(), no_linear_attention});
+            runner.set_initial_hidden_state(request_id++, hidden_rows);
+            const auto values = tensor_values<float>(hidden_rows);
+            expected.insert(expected.end(), values.begin(), values.end());
+            num_rows += rows;
+        }
+        std::ignore = runner.forward(groups, make_output_for_sequences(sequences, num_rows));
+        EXPECT_EQ(tensor_values<float>(runner.get_infer_request().get_tensor("hidden_states")), expected);
+    }
+}
+
+TEST(TestModelRunnerHiddenStateInternal, row_is_the_last_hidden_row_or_zeros) {
+    ov::Core core;
+    ov::InferRequest request =
+        core.compile_model(create_dummy_dflash_draft_model(/*dflash=*/false), "CPU").create_infer_request();
+    ModelRunner runner(request, /*block_size=*/4, /*num_decoder_layers=*/1);
+    runner.enable_hidden_state_import(true);
+    runner.enable_hidden_state_internal(true);
+    const ContinuousBatchingScheduler::Output::LinearAttentionPagingData no_linear_attention;
+
+    // an import step leaves non-zero rows in the kept tensor
+    const std::vector<int64_t> import_prompt = {0, 0, 0};
+    auto import_group = make_scheduled_group(0, import_prompt);
+    runner.set_initial_hidden_state(0, make_dflash_hidden_rows(3));
+    std::ignore = runner.forward(
+        {import_group},
+        make_output_for_sequences({{import_group->get_running_sequences()[0]->get_id(), no_linear_attention}}, 3));
+
+    // a draft step: request 1 continues from the last of its 3 hidden rows, request 2 has no hidden state
+    runner.enable_hidden_state_import(false);
+    const std::vector<int64_t> one_token = {0};
+    auto with_hidden_state = make_scheduled_group(1, one_token);
+    auto without_hidden_state = make_scheduled_group(2, one_token);
+    with_hidden_state->get_running_sequences()[0]->update_hidden_state(make_dflash_hidden_rows(3, 10.0f));
+    std::ignore = runner.forward(
+        {with_hidden_state, without_hidden_state},
+        make_output_for_sequences({{with_hidden_state->get_running_sequences()[0]->get_id(), no_linear_attention},
+                                   {without_hidden_state->get_running_sequences()[0]->get_id(), no_linear_attention}},
+                                  2));
+
+    EXPECT_EQ(tensor_values<float>(runner.get_infer_request().get_tensor("hidden_states")),
+              (std::vector<float>{14.0f, 15.0f, 0.0f, 0.0f}));
 }
