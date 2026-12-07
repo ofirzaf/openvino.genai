@@ -182,11 +182,16 @@ public:
     /**
      * @brief Enables/disables export of the model's `last_hidden_state`, delegating to the model runner.
      *        Shared by EAGLE3 and MTP hidden-state pairing.
+     * @param on_device Whether the model that reads the exported hidden states runs on the same device, so on GPU
+     *        they can stay in device memory.
      */
-    void set_hidden_state_export_needed(bool is_needed) {
+    void set_hidden_state_export_needed(bool is_needed, bool on_device) {
         if (m_model_runner) {
             m_model_runner->enable_hidden_state_export(is_needed);
             m_model_runner->enable_unscheduled_hidden_state_preservation(is_needed);
+            if (is_needed && on_device) {
+                m_model_runner->export_hidden_states_to_device();
+            }
         }
     }
 

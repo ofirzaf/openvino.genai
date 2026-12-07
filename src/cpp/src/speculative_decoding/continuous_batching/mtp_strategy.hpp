@@ -48,7 +48,8 @@ public:
 protected:
     MtpDecodingImpl() = default;
     static GenerationConfig make_draft_generation_config(const GenerationConfig& config);
-    void enable_mtp_hidden_state_pairing();
+    // `same_device`: the draft runs on the device of the main model, see set_hidden_state_export_needed().
+    void enable_mtp_hidden_state_pairing(bool same_device);
     void align_request_pair_processed_prefix(uint64_t request_id) override;
 };
 }  // namespace ov::genai

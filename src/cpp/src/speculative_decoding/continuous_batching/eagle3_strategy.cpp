@@ -155,7 +155,7 @@ ContinuousBatchingPipeline::Eagle3DecodingImpl::Eagle3DecodingImpl(const ov::gen
     // specific params update for eagle pipeline
     // check draft_model, retrieve d2t table if exists
     auto d2t_tensor = utils::eagle3::extract_d2t_mapping_table(draft_model);
-    update_eagle_pipeline_params(d2t_tensor);
+    update_eagle_pipeline_params(d2t_tensor, main_device == draft_device);
 }
 
 ov::Tensor ContinuousBatchingPipeline::Eagle3DecodingImpl::create_draft_input(const ov::Tensor& original_input) {
@@ -284,11 +284,13 @@ ov::Tensor ContinuousBatchingPipeline::Eagle3DecodingImpl::create_draft_input_em
                       ov::Coordinate{1, shape[1], shape[2]});
 }
 
-void ContinuousBatchingPipeline::Eagle3DecodingImpl::update_eagle_pipeline_params(const std::shared_ptr<ov::op::v0::Constant>& d2t_tensor) {
+void ContinuousBatchingPipeline::Eagle3DecodingImpl::update_eagle_pipeline_params(
+    const std::shared_ptr<ov::op::v0::Constant>& d2t_tensor,
+    bool same_device) {
     auto m_main_eagle_pipeline  = std::dynamic_pointer_cast<ContinuousBatchingForEagle3DecodingImpl>(m_main_pipeline);
     auto m_draft_eagle_pipeline = std::dynamic_pointer_cast<ContinuousBatchingForEagle3DecodingImpl>(m_draft_pipeline);
-    m_main_eagle_pipeline->set_hidden_state_export_needed(true);
-    m_draft_eagle_pipeline->set_hidden_state_export_needed(true);
+    m_main_eagle_pipeline->set_hidden_state_export_needed(true, same_device);
+    m_draft_eagle_pipeline->set_hidden_state_export_needed(true, true);
     m_draft_eagle_pipeline->set_hidden_state_import_needed(true);
     m_draft_eagle_pipeline->set_hidden_state_internal_needed(true);
     m_draft_eagle_pipeline->set_d2t_for_draft_decoding(d2t_tensor);

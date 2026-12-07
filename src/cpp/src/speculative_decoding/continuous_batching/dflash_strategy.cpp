@@ -183,7 +183,7 @@ ContinuousBatchingPipeline::DFlashDecodingImpl::DFlashDecodingImpl(
                                                                                     m_rt_info.candidate_position_offset,
                                                                                     candidate_selector);
     }
-    m_main_pipeline->set_hidden_state_export_needed(true);
+    m_main_pipeline->set_hidden_state_export_needed(true, main_model_desc.device == draft_device);
 
     m_perf_metrics = ov::genai::SDPerModelsPerfMetrics();
     m_draft_pipeline->reset_draft_perf_metrics();

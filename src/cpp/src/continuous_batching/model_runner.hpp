@@ -507,11 +507,9 @@ public:
 
         // The hidden state input may be wider than the token embeddings (Qwen4Exp MTP: hyper-connection streams).
         // M-RoPE position_ids are [N, total_num_tokens] after the PA conversion.
-        bool has_hidden_state_input = false;
         for (const auto& input : compiled_model.inputs()) {
             const auto& names = input.get_names();
             const auto& shape = input.get_partial_shape();
-            has_hidden_state_input |= names.count("hidden_states") > 0;
             if (names.count("hidden_states") && shape.rank().is_static() && shape[shape.size() - 1].is_static()) {
                 m_hidden_state_input_size = shape[shape.size() - 1].get_length();
             } else if (names.count("position_ids") && shape.rank().is_static()) {
@@ -519,17 +517,16 @@ public:
             }
         }
 
-        // On GPU hidden_states is a device tensor, see _get_hidden_state_input().
-        if (has_hidden_state_input) {
-            const std::vector<std::string> execution_devices = compiled_model.get_property(ov::execution_devices);
-            const bool all_gpu_devices =
-                !execution_devices.empty() &&
-                std::all_of(execution_devices.begin(), execution_devices.end(), [](const std::string& device) {
-                    return device.find("GPU") != std::string::npos;
-                });
-            if (all_gpu_devices) {
-                m_hidden_state_remote_context = compiled_model.get_context();
-            }
+        // On GPU the hidden-state tensors of speculative decoding are device tensors, see _get_hidden_state_input()
+        // and export_hidden_states_to_device().
+        const std::vector<std::string> execution_devices = compiled_model.get_property(ov::execution_devices);
+        const bool all_gpu_devices =
+            !execution_devices.empty() &&
+            std::all_of(execution_devices.begin(), execution_devices.end(), [](const std::string& device) {
+                return device.find("GPU") != std::string::npos;
+            });
+        if (all_gpu_devices) {
+            m_hidden_state_remote_context = compiled_model.get_context();
         }
     }
 
@@ -544,6 +541,23 @@ public:
     void enable_hidden_state_import(bool on)   { on ? m_hidden_state_flags |= HS_IMPORT   : m_hidden_state_flags &= ~HS_IMPORT; }
     void enable_hidden_state_internal(bool on) { on ? m_hidden_state_flags |= HS_INTERNAL : m_hidden_state_flags &= ~HS_INTERNAL; }
     void enable_unscheduled_hidden_state_preservation(bool on) { m_preserve_unscheduled_hidden_states = on; }
+
+    // Speculative decoding: on GPU the hidden states this runner exports go to a device tensor, so the plugin does
+    // not copy them to the host and the draft reads them on the device. The plugin grows the tensor to a step's rows.
+    void export_hidden_states_to_device() {
+        if (!m_hidden_state_remote_context) {
+            return;
+        }
+        const ov::Output<const ov::Node> output = m_request.get_compiled_model().output(_hidden_state_output_name());
+        ov::Shape shape;
+        for (const auto& dim : output.get_partial_shape()) {
+            shape.push_back(dim.is_static() ? dim.get_length() : 1);
+        }
+        m_request.set_tensor(output, m_hidden_state_remote_context.create_tensor(output.get_element_type(), shape));
+    }
+
+    // The context of the runner's device tensors, empty unless it runs on GPU.
+    const ov::RemoteContext& get_hidden_state_context() const { return m_hidden_state_remote_context; }
 
     // MTP draft uses rank-1 sequential positions instead of VLM M-RoPE positions.
     void enable_mtp_draft_positions(bool on) { m_mtp_draft_positions = on && !m_has_mrope_position_ids; }
@@ -1164,14 +1178,7 @@ public:
         _reset_cache_rotation_coefficients();
 
         if (_is_hs_export()) {
-            // Use "hidden_states" output only when the model also exports "intermediate_hidden_states"
-            // (Qwen3-Omni pattern). Otherwise prefer "last_hidden_state" to preserve existing behavior
-            // for speculative decoding and other models.
-            // Use "next_hidden_states" for model which has it, e.g., Qwen4Exp MTP draft use it between draft model iterations.
-            m_hidden_states = (m_has_hidden_states_output && m_has_intermediate_hidden_states_output)
-                ? m_request.get_tensor("hidden_states")
-                : m_has_next_hidden_states_output ? m_request.get_tensor("next_hidden_states")
-                                                  : m_request.get_tensor("last_hidden_state");
+            m_hidden_states = m_request.get_tensor(_hidden_state_output_name());
 
             // Capture intermediate hidden states if available (Qwen3-Omni talker support)
             if (m_has_intermediate_hidden_states_output) {
@@ -1388,6 +1395,16 @@ private:
         return (m_hidden_state_flags & (HS_EXPORT | HS_IMPORT | HS_INTERNAL)) == HS_EXPORT;
     }
 
+    // The output the exported hidden states come from. "hidden_states" only when the model also exports
+    // "intermediate_hidden_states" (Qwen3-Omni pattern); "next_hidden_states" for a model that has it, e.g. the
+    // Qwen4Exp MTP draft uses it between draft model iterations; otherwise "last_hidden_state".
+    std::string _hidden_state_output_name() const {
+        if (m_has_hidden_states_output && m_has_intermediate_hidden_states_output) {
+            return "hidden_states";
+        }
+        return m_has_next_hidden_states_output ? "next_hidden_states" : "last_hidden_state";
+    }
+
     /**
      * @brief Prepares query-to-query bias tensors for Eagle3 tree decoding.
      *
@@ -1535,7 +1552,11 @@ private:
                 if (!m_sequence_hidden_state_mapping.count(key) || !view) {
                     continue;
                 }
-                ov::Tensor rows(view.get_element_type(), view.get_shape());
+                // the copy stays in the memory of the view: on the device when the output is a device tensor
+                ov::RemoteContext context = m_hidden_state_remote_context;
+                ov::Tensor rows = view.is<ov::RemoteTensor>()
+                                      ? context.create_tensor(view.get_element_type(), view.get_shape())
+                                      : ov::Tensor(view.get_element_type(), view.get_shape());
                 view.copy_to(rows);
                 sequence->update_hidden_state(rows, sequence->get_hidden_state_first_position());
             }
