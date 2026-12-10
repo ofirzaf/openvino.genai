@@ -416,6 +416,15 @@ std::shared_ptr<ov::Model> create_dummy_hidden_state_export_model() {
     return std::make_shared<ov::Model>(ov::OutputVector{logits, hidden}, params);
 }
 
+SequenceGroup::Ptr make_scheduled_group(uint64_t request_id, const std::vector<int64_t>& prompt_tokens) {
+    auto group = std::make_shared<SequenceGroup>(
+        request_id,
+        ov::Tensor(ov::element::i64, {prompt_tokens.size()}, const_cast<int64_t*>(prompt_tokens.data())),
+        utils::get_greedy_config());
+    group->schedule_tokens(prompt_tokens.size());
+    return group;
+}
+
 }  // namespace
 
 TEST(TestModelRunnerHiddenStateExport, unscheduled_sequence_keeps_its_rows) {
@@ -427,14 +436,10 @@ TEST(TestModelRunnerHiddenStateExport, unscheduled_sequence_keeps_its_rows) {
 
     const std::vector<int64_t> first_prompt = {1, 2, 3};
     const std::vector<int64_t> second_prompt = {4, 5, 6};
-    auto first = std::make_shared<SequenceGroup>(
-        0, ov::Tensor(ov::element::i64, {3}, const_cast<int64_t*>(first_prompt.data())), utils::get_greedy_config());
-    auto second = std::make_shared<SequenceGroup>(
-        1, ov::Tensor(ov::element::i64, {3}, const_cast<int64_t*>(second_prompt.data())), utils::get_greedy_config());
+    auto first = make_scheduled_group(0, first_prompt);
+    auto second = make_scheduled_group(1, second_prompt);
     const auto first_sequence = first->get_running_sequences()[0];
     const auto second_sequence = second->get_running_sequences()[0];
-    first->schedule_tokens(3);
-    second->schedule_tokens(3);
     const ContinuousBatchingScheduler::Output::LinearAttentionPagingData no_linear_attention;
     std::ignore = runner.forward(
         {first, second},
@@ -459,21 +464,8 @@ TEST(TestModelRunnerHiddenStateExport, unscheduled_sequence_keeps_its_rows) {
     EXPECT_EQ(second_sequence->get_hidden_state_first_position(), 3);
 }
 
-namespace {
-
-SequenceGroup::Ptr make_scheduled_group(uint64_t request_id, const std::vector<int64_t>& prompt_tokens) {
-    auto group = std::make_shared<SequenceGroup>(
-        request_id,
-        ov::Tensor(ov::element::i64, {prompt_tokens.size()}, const_cast<int64_t*>(prompt_tokens.data())),
-        utils::get_greedy_config());
-    group->schedule_tokens(prompt_tokens.size());
-    return group;
-}
-
-}  // namespace
-
-// The runner keeps one hidden_states tensor for all its steps, so each step must write all of its rows.
-TEST(TestModelRunnerHiddenStateImport, hidden_states_hold_the_stored_rows_of_their_step) {
+// The runner keeps one hidden_states tensor for all its steps, so each import or draft step must write all of its rows.
+TEST(TestModelRunnerHiddenStateImport, hidden_states_hold_only_the_rows_of_their_step) {
     ov::Core core;
     ov::InferRequest request =
         core.compile_model(create_dummy_dflash_draft_model(/*dflash=*/false), "CPU").create_infer_request();
@@ -502,30 +494,14 @@ TEST(TestModelRunnerHiddenStateImport, hidden_states_hold_the_stored_rows_of_the
         std::ignore = runner.forward(groups, make_output_for_sequences(sequences, num_rows));
         EXPECT_EQ(tensor_values<float>(runner.get_infer_request().get_tensor("hidden_states")), expected);
     }
-}
 
-TEST(TestModelRunnerHiddenStateInternal, row_is_the_last_hidden_row_or_zeros) {
-    ov::Core core;
-    ov::InferRequest request =
-        core.compile_model(create_dummy_dflash_draft_model(/*dflash=*/false), "CPU").create_infer_request();
-    ModelRunner runner(request, /*block_size=*/4, /*num_decoder_layers=*/1);
-    runner.enable_hidden_state_import(true);
-    runner.enable_hidden_state_internal(true);
-    const ContinuousBatchingScheduler::Output::LinearAttentionPagingData no_linear_attention;
-
-    // an import step leaves non-zero rows in the kept tensor
-    const std::vector<int64_t> import_prompt = {0, 0, 0};
-    auto import_group = make_scheduled_group(0, import_prompt);
-    runner.set_initial_hidden_state(0, make_dflash_hidden_rows(3));
-    std::ignore = runner.forward(
-        {import_group},
-        make_output_for_sequences({{import_group->get_running_sequences()[0]->get_id(), no_linear_attention}}, 3));
-
-    // a draft step: request 1 continues from the last of its 3 hidden rows, request 2 has no hidden state
+    // a draft step after the import steps: one request continues from the last of its 3 hidden rows, the other
+    // has no hidden state and reads zeros
     runner.enable_hidden_state_import(false);
+    runner.enable_hidden_state_internal(true);
     const std::vector<int64_t> one_token = {0};
-    auto with_hidden_state = make_scheduled_group(1, one_token);
-    auto without_hidden_state = make_scheduled_group(2, one_token);
+    auto with_hidden_state = make_scheduled_group(request_id++, one_token);
+    auto without_hidden_state = make_scheduled_group(request_id++, one_token);
     with_hidden_state->get_running_sequences()[0]->update_hidden_state(make_dflash_hidden_rows(3, 10.0f));
     std::ignore = runner.forward(
         {with_hidden_state, without_hidden_state},
