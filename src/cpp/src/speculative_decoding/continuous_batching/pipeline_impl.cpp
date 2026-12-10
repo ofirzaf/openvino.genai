@@ -128,11 +128,11 @@ ov::Tensor select_rows_by_indices(const ov::Tensor& tensor,
     const auto& input_shape = tensor.get_shape();
     OPENVINO_ASSERT(input_shape.size() >= 1, "Tensor must have at least 1 dimension");
 
-    // Optimization: Check if indices form a contiguous range [first, first + 1, ..., first + n - 1]
+    // Optimization: Check if indices form a contiguous range [0, 1, 2, ..., n-1]
     // This allows zero-copy slice for common truncation scenarios
     bool is_contiguous = true;
     for (size_t i = 0; i < indices.size(); ++i) {
-        if (indices[i] != indices[0] + i) {
+        if (indices[i] != i) {
             is_contiguous = false;
             break;
         }
@@ -140,10 +140,10 @@ ov::Tensor select_rows_by_indices(const ov::Tensor& tensor,
 
     // Fast path: contiguous indices - use zero-copy ROI slice
     if (is_contiguous) {
-        OPENVINO_ASSERT(indices[0] + indices.size() <= input_shape[0],
-                       "Contiguous index range [", indices[0], "..", indices[0] + indices.size(),
+        OPENVINO_ASSERT(indices.size() <= input_shape[0],
+                       "Contiguous index range [0..", indices.size(),
                        ") exceeds tensor dimension 0 size (", input_shape[0], ")");
-        auto [start, end] = ov::genai::utils::make_roi(input_shape, 0, indices[0], indices[0] + indices.size());
+        auto [start, end] = ov::genai::utils::make_roi(input_shape, 0, 0, indices.size());
         return ov::Tensor(tensor, start, end);
     }
 
