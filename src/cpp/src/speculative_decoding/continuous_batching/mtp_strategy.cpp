@@ -131,16 +131,18 @@ ContinuousBatchingPipeline::MtpDecodingImpl::MtpDecodingImpl(const ov::genai::Mo
     m_perf_metrics.raw_metrics.m_inference_durations = {{MicroSeconds(0.0f)}};
     m_draft_pipeline->raw_perf_metrics.m_inference_durations = {{MicroSeconds(0.0f)}};
 
-    enable_mtp_hidden_state_pairing(main_device == draft_device);
+    enable_mtp_hidden_state_pairing();
 }
 
-void ContinuousBatchingPipeline::MtpDecodingImpl::enable_mtp_hidden_state_pairing(bool same_device) {
+void ContinuousBatchingPipeline::MtpDecodingImpl::enable_mtp_hidden_state_pairing() {
     auto main_mtp_pipeline = std::dynamic_pointer_cast<ContinuousBatchingForMtpDecodingImpl>(m_main_pipeline);
     auto draft_mtp_pipeline = std::dynamic_pointer_cast<ContinuousBatchingForMtpDecodingImpl>(m_draft_pipeline);
     OPENVINO_ASSERT(main_mtp_pipeline && draft_mtp_pipeline,
                     "Internal error: expected MTP pipelines to be ContinuousBatchingForMtpDecodingImpl.");
-    main_mtp_pipeline->set_hidden_state_export_needed(true, same_device);
-    draft_mtp_pipeline->set_hidden_state_export_needed(true, true);
+    main_mtp_pipeline->set_hidden_state_export_needed(true);
+    draft_mtp_pipeline->set_hidden_state_export_needed(true);
+    main_mtp_pipeline->keep_exported_hidden_states_on_device_for(*draft_mtp_pipeline);
+    draft_mtp_pipeline->keep_exported_hidden_states_on_device_for(*draft_mtp_pipeline);
     draft_mtp_pipeline->set_hidden_state_import_needed(true);
     draft_mtp_pipeline->set_hidden_state_internal_needed(true);
     draft_mtp_pipeline->set_mtp_draft_positions_needed(true);

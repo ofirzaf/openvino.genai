@@ -80,8 +80,7 @@ protected:
     void align_request_pair_processed_prefix(uint64_t request_id) override;
     void validate_awaiting_requests(const std::vector<SequenceGroup::Ptr>& main_awaiting_requests,
                                     const std::vector<SequenceGroup::Ptr>& draft_awaiting_requests) const override;
-    // `same_device`: the draft runs on the device of the main model, see set_hidden_state_export_needed().
-    void update_eagle_pipeline_params(const std::shared_ptr<ov::op::v0::Constant>& d2t_tensor, bool same_device);
+    void update_eagle_pipeline_params(const std::shared_ptr<ov::op::v0::Constant>& d2t_tensor);
     void prepare_inputs_embedder(const GenerationConfig& sampling_params) const override;
     std::unordered_map<std::string, ov::Tensor> prepare_lm_extra_inputs(
         std::unordered_map<std::string, ov::Tensor> lm_extra_inputs) const override;

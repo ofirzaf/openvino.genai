@@ -182,16 +182,26 @@ public:
     /**
      * @brief Enables/disables export of the model's `last_hidden_state`, delegating to the model runner.
      *        Shared by EAGLE3 and MTP hidden-state pairing.
-     * @param on_device Whether the model that reads the exported hidden states runs on the same device, so on GPU
-     *        they can stay in device memory.
      */
-    void set_hidden_state_export_needed(bool is_needed, bool on_device) {
+    void set_hidden_state_export_needed(bool is_needed) {
         if (m_model_runner) {
             m_model_runner->enable_hidden_state_export(is_needed);
             m_model_runner->enable_unscheduled_hidden_state_preservation(is_needed);
-            if (is_needed && on_device) {
-                m_model_runner->export_hidden_states_to_device();
-            }
+        }
+    }
+
+    /**
+     * @brief Keeps the hidden states this pipeline exports in device memory when `reader`, the pipeline that reads
+     *        them, runs on the same GPU.
+     */
+    void keep_exported_hidden_states_on_device_for(const ContinuousBatchingForSpeculativeDecodingImpl& reader) {
+        if (!m_model_runner || !reader.m_model_runner) {
+            return;
+        }
+        const ov::RemoteContext& context = m_model_runner->get_hidden_state_context();
+        const ov::RemoteContext& reader_context = reader.m_model_runner->get_hidden_state_context();
+        if (context && reader_context && context.get_device_name() == reader_context.get_device_name()) {
+            m_model_runner->export_hidden_states_to_device();
         }
     }
 
