@@ -4,7 +4,6 @@
 #pragma once
 
 #include <vector>
-#include <algorithm>
 #include <cstdlib>
 #include <set>
 
@@ -517,15 +516,11 @@ public:
             }
         }
 
-        // On GPU the hidden-state tensors of speculative decoding are device tensors, see _get_hidden_state_input()
-        // and export_hidden_states_to_device().
+        // On a single GPU the hidden-state tensors of speculative decoding are device tensors, see
+        // _get_hidden_state_input() and export_hidden_states_to_device(). A model split over several devices
+        // (HETERO) keeps host tensors.
         const std::vector<std::string> execution_devices = compiled_model.get_property(ov::execution_devices);
-        const bool all_gpu_devices =
-            !execution_devices.empty() &&
-            std::all_of(execution_devices.begin(), execution_devices.end(), [](const std::string& device) {
-                return device.find("GPU") != std::string::npos;
-            });
-        if (all_gpu_devices) {
+        if (execution_devices.size() == 1 && execution_devices[0].find("GPU") != std::string::npos) {
             m_hidden_state_remote_context = compiled_model.get_context();
         }
     }
@@ -556,7 +551,7 @@ public:
         m_request.set_tensor(output, m_hidden_state_remote_context.create_tensor(output.get_element_type(), shape));
     }
 
-    // The context of the runner's device tensors, empty unless it runs on GPU.
+    // The context of the runner's device tensors, empty unless it runs on a single GPU.
     const ov::RemoteContext& get_hidden_state_context() const { return m_hidden_state_remote_context; }
 
     // MTP draft uses rank-1 sequential positions instead of VLM M-RoPE positions.

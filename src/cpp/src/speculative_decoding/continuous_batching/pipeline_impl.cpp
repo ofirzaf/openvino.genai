@@ -119,7 +119,7 @@ ContinuousBatchingPipeline::ContinuousBatchingForSpeculativeDecodingImpl::get_ge
     return result;
 }
 
-// `context` is the one of the device tensors of the draft runner, empty unless it runs on GPU.
+// `context` is the one of the device tensors of the draft runner, empty unless it runs on a single GPU.
 ov::Tensor select_rows_by_indices(const ov::Tensor& tensor,
                                   const std::vector<size_t>& indices,
                                   ov::RemoteContext context) {
