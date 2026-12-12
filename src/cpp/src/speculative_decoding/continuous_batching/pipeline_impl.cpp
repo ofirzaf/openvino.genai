@@ -119,7 +119,10 @@ ContinuousBatchingPipeline::ContinuousBatchingForSpeculativeDecodingImpl::get_ge
     return result;
 }
 
-ov::Tensor select_rows_by_indices(const ov::Tensor& tensor, const std::vector<size_t>& indices) {
+// `context` is the one of the device tensors of the draft runner, empty unless it runs on a single GPU.
+ov::Tensor select_rows_by_indices(const ov::Tensor& tensor,
+                                  const std::vector<size_t>& indices,
+                                  ov::RemoteContext context) {
     OPENVINO_ASSERT(!indices.empty(), "Indices vector is empty");
 
     const auto& input_shape = tensor.get_shape();
@@ -146,7 +149,10 @@ ov::Tensor select_rows_by_indices(const ov::Tensor& tensor, const std::vector<si
 
     ov::Shape output_shape = input_shape;
     output_shape[0] = indices.size();
-    ov::Tensor result(tensor.get_element_type(), output_shape);
+    // the rows stay in the memory of `tensor`: on the device when the target's output is a device tensor
+    ov::Tensor result = tensor.is<ov::RemoteTensor>() && context
+                            ? context.create_tensor(tensor.get_element_type(), output_shape)
+                            : ov::Tensor(tensor.get_element_type(), output_shape);
 
     for (size_t i = 0; i < indices.size(); ++i) {
         const size_t src_index = indices[i];
@@ -628,7 +634,8 @@ ContinuousBatchingPipeline::ContinuousBatchingForSpeculativeDecodingImpl::update
                     OPENVINO_ASSERT(!indices.empty(), "indices cannot be empty for hidden state selection");
 
                     // Select hidden states based on computed indices
-                    ov::Tensor selected_hidden_state = select_rows_by_indices(hidden_state, indices);
+                    ov::Tensor selected_hidden_state =
+                        select_rows_by_indices(hidden_state, indices, m_model_runner->get_hidden_state_context());
                     OPENVINO_ASSERT(selected_hidden_state.get_shape()[0] >= 1,
                                    "Unexpected hidden state shape from the main model.");
                     m_model_runner->set_initial_hidden_state(request_id, selected_hidden_state);
@@ -649,7 +656,9 @@ ContinuousBatchingPipeline::ContinuousBatchingForSpeculativeDecodingImpl::update
 
                     std::vector<size_t> indices(mtp_update_plan.hidden_state_count);
                     std::iota(indices.begin(), indices.end(), mtp_update_plan.hidden_state_start);
-                    m_model_runner->set_initial_hidden_state(request_id, select_rows_by_indices(hidden_state, indices));
+                    m_model_runner->set_initial_hidden_state(
+                        request_id,
+                        select_rows_by_indices(hidden_state, indices, m_model_runner->get_hidden_state_context()));
                     if (m_scheduler) {
                         m_scheduler->set_expected_num_scheduled_tokens(request_id,
                                                                        mtp_update_plan.hidden_state_count);
